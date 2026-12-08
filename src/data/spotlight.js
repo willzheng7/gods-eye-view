@@ -864,6 +864,9 @@ const SATELLITE_CLASS_ALIASES = Object.freeze({
   stations: 'stations',
   station: 'stations',
   imaging: 'imaging',
+  nav: 'nav',
+  navigation: 'nav',
+  gnss: 'nav',
   telecom: 'telecom',
   starlink: 'starlink',
   probes: 'probes',
@@ -879,7 +882,16 @@ export const SATELLITE_CLASS_SUBTYPE_TOKENS = Object.freeze(
     'gps',
     'glonass',
     'galileo',
+    'beidou',
+    'oneweb',
+    'kuiper',
+    'qianfan',
+    'iridium',
+    'spire',
+    'noaa',
+    'goes',
     'iss',
+    'tiangong',
     'geo',
     'visual',
     'comms',
@@ -2288,6 +2300,43 @@ export function buildSpotlightPredicate(spec = {}) {
             checks.push(() => false);
             continue;
           }
+          checks.push((layerId, record) => {
+            if (!record) return false;
+            const rawClass = readRecordField(record, 'satelliteClass', layerId);
+            const rawClassLower =
+              typeof rawClass === 'string' ? rawClass.toLowerCase() : '';
+            const isDebris = canonicalSatelliteClass(rawClass) === 'debris';
+            const constellation =
+              typeof record.constellation === 'string'
+                ? record.constellation.toLowerCase()
+                : '';
+            const groups = Array.isArray(record.groups)
+              ? record.groups
+              : typeof record.group === 'string'
+                ? [record.group]
+                : [];
+            return lowerValues.some((lowerVal) => {
+              if (rawClassLower && rawClassLower.includes(lowerVal)) {
+                return true;
+              }
+              if (isDebris) return false;
+              if (constellation && constellation.includes(lowerVal)) {
+                return true;
+              }
+              if (
+                (lowerVal === 'nav' || lowerVal === 'gnss') &&
+                ['gps', 'galileo', 'glonass', 'beidou'].includes(constellation)
+              ) {
+                return true;
+              }
+              return groups.some(
+                (group) =>
+                  typeof group === 'string' &&
+                  group.toLowerCase().includes(lowerVal),
+              );
+            });
+          });
+          continue;
         }
         if (field === 'flag') {
           const targets = [];

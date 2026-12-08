@@ -1,6 +1,13 @@
 export { ACTIVE_FRAME_REFRESH_MS } from './sourcePolicy.js';
 import { CCTV_CARD_FETCH_BURST_SPACING_MS } from '../../data/cctvCards.js';
 import { CCTV_AMBIENT_CARD_MAX } from '../../data/cctvLod.js';
+import {
+  cleanRingSvg,
+  crispDotSvg,
+  glowDotSvg,
+  hollowDotSvg,
+  microDotSvg,
+} from '../../data/geojsonPins.js';
 import { hexColor } from '../../render/color.js';
 
 // ---------------------------------------------------------------------------
@@ -242,6 +249,27 @@ export const CAMERA_ICON = cameraIcon();
 export const IDLE_CAMERA_ICON = cameraIcon('#ffffff');
 
 /**
+ * Neutral white micro-dot sprites tinted per row in IconSetPrimitive.
+ * On Cesium's `czm_nearFarScalar` (`pow(t, 0.2)`) over `CAMERA_SCALE_BY_DISTANCE`
+ * (near 350 m @ 1.25x -> far 4,000 km @ 0.42x), quad size crosses 26.7 px at
+ * ~44.7 km. With `radius: 7.5` in the 48 px viewBox, the visible dot renders at
+ * ~8.3 px at 45 km, ~6.5 px at 600 km regional, and ~4.5 px (+ dark halo) at
+ * 2,200 km orbit before GPU `imageLod` swaps cleanly to `IDLE_CAMERA_ICON`.
+ */
+export const CCTV_SOLID_DOT_ICON = microDotSvg({
+  fill: '#ffffff',
+  radius: 7.5,
+});
+export const CCTV_HOLLOW_DOT_ICON = hollowDotSvg({
+  stroke: '#ffffff',
+  strokeOpacity: 1,
+  radius: 7.5,
+});
+
+/** CSS pixel threshold where GPU `imageLod` switches micro-dot -> camera icon (~44.7 km). */
+export const CAMERA_LOD_SWITCH_PX = 26.7;
+
+/**
  * Seed camera definitions used when no live sources are available.
  * Each seed references a city from CITY_POIS and a POI index within that city,
  * plus offsets to place the camera near the POI.
@@ -477,15 +505,103 @@ export const CAMERA_SEEDS = [
 // Visual style constants: renderer colours, [r, g, b, a] in 0..1
 // ---------------------------------------------------------------------------
 
-/** Shared accent for idle still cameras and grouped cameras. */
+/** Shared accent tokens for harmonized CCTV luminous glow dots. */
 export const CAMERA_GREEN = '#5dff8f';
+export const CCTV_VIDEO_HEX = '#5dff8f';
+export const CCTV_STILL_HEX = '#a9d4ee';
+export const CCTV_UNKNOWN_HEX = '#7d8b99';
+export const CCTV_COUNT_RING_HEX = 'rgba(169, 212, 238, 0.52)';
+export const CCTV_COUNT_TEXT_HEX = 'rgba(205, 232, 244, 0.88)';
 export const COUNT_CAMERA_ICON = cameraIcon(CAMERA_GREEN);
+export const COMPACT_COUNT_CAMERA_ICON = cameraIcon(CCTV_STILL_HEX);
 
-export const IDLE_CAMERA_COLOR = hexColor(CAMERA_GREEN);
+/**
+ * Baked WebGL glow sprites for zero-numeral CCTV rendering:
+ * - Video: #5dff8f emerald 6 px core + 14 px soft radial halo + 2 px white-hot center pip
+ * - Still: #a9d4ee ice-blue 6 px core + 14 px soft radial halo, no pip
+ * - Unknown: #7d8b99 hollow ring (1.25 px stroke, no fill, no halo)
+ * - Macro (> 3,000 km): crisp 3 px dot at 0.55 alpha, no halo
+ */
+export const CCTV_VIDEO_GLOW_ICON = glowDotSvg({
+  core: CCTV_VIDEO_HEX,
+  halo: CCTV_VIDEO_HEX,
+  pip: true,
+});
+export const CCTV_STILL_GLOW_ICON = glowDotSvg({
+  core: CCTV_STILL_HEX,
+  halo: CCTV_STILL_HEX,
+  pip: false,
+});
+export const CCTV_UNKNOWN_RING_ICON = cleanRingSvg({
+  stroke: CCTV_UNKNOWN_HEX,
+  strokeOpacity: 0.9,
+  radius: 4.75,
+  strokeWidth: 2.5,
+});
+export const CCTV_VIDEO_CRISP_ICON = crispDotSvg({
+  fill: CCTV_VIDEO_HEX,
+  fillOpacity: 0.55,
+  radius: 3.2,
+});
+export const CCTV_STILL_CRISP_ICON = crispDotSvg({
+  fill: CCTV_STILL_HEX,
+  fillOpacity: 0.55,
+  radius: 3.2,
+});
+export const CCTV_UNKNOWN_CRISP_ICON = crispDotSvg({
+  fill: CCTV_UNKNOWN_HEX,
+  fillOpacity: 0.55,
+  radius: 3.2,
+});
+
+/** Deterministic altitude thinning bands for WebGL CCTV glow dots. */
+export const GLOW_BAND_MACRO_M = 3_000_000;
+export const GLOW_BAND_REGIONAL_M = 300_000;
+export const GLOW_BAND_CITY_M = 20_000;
+export const GLOW_BAND_MACRO_CELL_PX = 24;
+export const GLOW_BAND_REGIONAL_CELL_PX = 16;
+export const GLOW_BAND_CITY_MIN_SEP_PX = 10;
+export const GLOW_BAND_CITY_MAX_MARKS = 250;
+
+/**
+ * Resolve CCTV glow-dot altitude band (0 = macro > 3,000 km, 1 = regional
+ * 300-3,000 km, 2 = city 20-300 km, 3 = street < 20 km) with +/-10% hysteresis
+ * around each threshold so zooming near a boundary never flickers.
+ * @param {number} eyeHeightM
+ * @param {number} [previousBand=-1]
+ * @returns {0|1|2|3}
+ */
+export function resolveGlowAltitudeBand(eyeHeightM, previousBand = -1) {
+  if (!Number.isFinite(eyeHeightM)) return 1;
+  const h = Math.max(0, eyeHeightM);
+  if (previousBand === 0) {
+    if (h >= GLOW_BAND_MACRO_M * 0.9) return 0;
+  } else if (previousBand === 1) {
+    if (h > GLOW_BAND_MACRO_M * 1.1) return 0;
+    if (h >= GLOW_BAND_REGIONAL_M * 0.9) return 1;
+  } else if (previousBand === 2) {
+    if (h > GLOW_BAND_MACRO_M) return 0;
+    if (h > GLOW_BAND_REGIONAL_M * 1.1) return 1;
+    if (h >= GLOW_BAND_CITY_M * 0.9) return 2;
+  } else if (previousBand === 3) {
+    if (h > GLOW_BAND_MACRO_M) return 0;
+    if (h > GLOW_BAND_REGIONAL_M) return 1;
+    if (h > GLOW_BAND_CITY_M * 1.1) return 2;
+    return 3;
+  }
+  if (h > GLOW_BAND_MACRO_M) return 0;
+  if (h > GLOW_BAND_REGIONAL_M) return 1;
+  if (h > GLOW_BAND_CITY_M) return 2;
+  return 3;
+}
+
+export const IDLE_CAMERA_COLOR = hexColor(CCTV_STILL_HEX, 0.92);
 
 export const ACTIVE_CAMERA_COLOR = hexColor('#ffd97a', 0.95);
 
-export const LIVE_CAMERA_COLOR = hexColor('#b48cff', 0.88);
+export const LIVE_CAMERA_COLOR = hexColor(CCTV_VIDEO_HEX, 0.92);
+
+export const UNKNOWN_CAMERA_COLOR = hexColor(CCTV_UNKNOWN_HEX, 0.85);
 
 export const IDLE_COVERAGE_COLOR = hexColor('#2fe0ff', 0.24);
 
